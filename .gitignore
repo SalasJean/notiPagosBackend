@@ -1,0 +1,10 @@
+**/node_modules
+**/**/*.log
+tsconfig.tsbuildinfo
+
+# Cliente generado por Prisma (npm run db:generate)
+src/generated/
+
+# Secretos de producción: compártelos con tu herramienta de despliegue
+config/.env.production
+.env

@@ -1,0 +1,181 @@
+// ============================================================================
+//  NotiPagos - esquema multi-negocio (PostgreSQL)
+//  Aislamiento estricto por `businessId`: cada negocio solo ve sus datos.
+// ============================================================================
+
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "ts"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  OWNER
+  CASHIER
+}
+
+enum DeviceStatus {
+  PENDING
+  APPROVED
+  REVOKED
+}
+
+enum PaymentSource {
+  YAPE
+}
+
+enum PushKind {
+  PAYMENT_RECEIVED
+  OWNER_OFFLINE
+  OWNER_ONLINE
+}
+
+enum PushStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+/// Negocio / Tenant. Cada dueño registrado crea su propio negocio aislado.
+model Business {
+  id                     String    @id @default(uuid()) @db.Uuid
+  name                   String    @db.VarChar(100)
+  /// Última presencia conocida del dueño (para watchdog RF6 sin alertas duplicadas)
+  ownerPresenceOnline    Boolean?  @map("owner_presence_online")
+  ownerPresenceChangedAt DateTime? @map("owner_presence_changed_at") @db.Timestamptz(3)
+  createdAt              DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  users    User[]
+  devices  Device[]
+  payments Payment[]
+  pushJobs PushJob[]
+
+  @@map("businesses")
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  businessId   String   @map("business_id") @db.Uuid
+  username     String   @unique @db.VarChar(50)
+  displayName  String?  @map("display_name") @db.VarChar(80)
+  passwordHash String   @map("password_hash")
+  role         Role
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  business      Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  devices       Device[]
+  refreshTokens RefreshToken[]
+  payments      Payment[]
+
+  @@index([businessId, role])
+  @@map("users")
+}
+
+/// Un celular con la app instalada. Los móviles de cajero requieren aprobación del dueño.
+model Device {
+  id              String       @id @default(uuid()) @db.Uuid
+  businessId      String       @map("business_id") @db.Uuid
+  userId          String       @map("user_id") @db.Uuid
+  installationId  String       @unique @map("installation_id") @db.VarChar(64)
+  deviceName      String?      @map("device_name") @db.VarChar(80)
+  status          DeviceStatus @default(PENDING)
+  approvedAt      DateTime?    @map("approved_at") @db.Timestamptz(3)
+  approvedById    String?      @map("approved_by_id") @db.Uuid
+  revokedAt       DateTime?    @map("revoked_at") @db.Timestamptz(3)
+  fcmToken        String?      @unique @map("fcm_token")
+  appVersion      String?      @map("app_version") @db.VarChar(32)
+  lastSeenAt      DateTime?    @map("last_seen_at") @db.Timestamptz(3)
+  /// hora_servidor - hora_celular (ms), medida en cada heartbeat
+  clockOffsetMs   Int          @default(0) @map("clock_offset_ms")
+  listenerEnabled Boolean?     @map("listener_enabled")
+  pendingQueue    Int?         @map("pending_queue")
+  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, status])
+  @@index([userId])
+  @@map("devices")
+}
+
+/// Refresh tokens rotativos. Solo se guarda el SHA-256 del token.
+model RefreshToken {
+  id             String    @id @default(uuid()) @db.Uuid
+  userId         String    @map("user_id") @db.Uuid
+  installationId String?   @map("installation_id") @db.VarChar(64)
+  familyId       String    @map("family_id") @db.Uuid
+  tokenHash      String    @unique @map("token_hash") @db.Char(64)
+  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt      DateTime? @map("revoked_at") @db.Timestamptz(3)
+  replacedById   String?   @map("replaced_by_id") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([familyId])
+  @@index([userId])
+  @@index([installationId])
+  @@map("refresh_tokens")
+}
+
+model Payment {
+  id               String        @id @default(uuid()) @db.Uuid
+  businessId       String        @map("business_id") @db.Uuid
+  /// Cursor monótono para sincronizar (GET /payments?after=seq)
+  seq              BigInt        @unique @default(autoincrement())
+  /// Hash generado en el celular (clave + hora + texto de la notificación)
+  clientId         String        @map("client_id") @db.VarChar(64)
+  payerName        String        @map("payer_name") @db.VarChar(120)
+  amountCents      Int           @map("amount_cents")
+  source           PaymentSource @default(YAPE)
+  /// Se borra (NULL) tras RAW_TEXT_RETENTION_DAYS
+  rawText          String?       @map("raw_text") @db.VarChar(500)
+  /// Hora de captura corregida con la diferencia de reloj del celular
+  capturedAt       DateTime      @map("captured_at") @db.Timestamptz(3)
+  /// Hora de captura tal como la reportó el celular
+  deviceCapturedAt DateTime      @map("device_captured_at") @db.Timestamptz(3)
+  receivedAt       DateTime      @default(now()) @map("received_at") @db.Timestamptz(3)
+  deliveredAt      DateTime?     @map("delivered_at") @db.Timestamptz(3)
+  isLate           Boolean       @default(false) @map("is_late")
+  createdById      String        @map("created_by_id") @db.Uuid
+
+  business  Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  createdBy User      @relation(fields: [createdById], references: [id])
+  pushJobs  PushJob[]
+
+  @@unique([businessId, clientId])
+  @@index([businessId, seq])
+  @@index([businessId, capturedAt])
+  @@map("payments")
+}
+
+/// Outbox de notificaciones push: se crea en la misma transacción que el pago.
+model PushJob {
+  id            String     @id @default(uuid()) @db.Uuid
+  businessId    String     @map("business_id") @db.Uuid
+  kind          PushKind
+  paymentId     String?    @map("payment_id") @db.Uuid
+  payload       Json
+  status        PushStatus @default(PENDING)
+  attempts      Int        @default(0)
+  nextAttemptAt DateTime   @default(now()) @map("next_attempt_at") @db.Timestamptz(3)
+  lockedUntil   DateTime?  @map("locked_until") @db.Timestamptz(3)
+  lastError     String?    @map("last_error") @db.VarChar(500)
+  sentAt        DateTime?  @map("sent_at") @db.Timestamptz(3)
+  createdAt     DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  payment  Payment? @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([status, nextAttemptAt])
+  @@index([businessId])
+  @@map("push_jobs")
+}

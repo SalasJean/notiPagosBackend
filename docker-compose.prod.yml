@@ -1,0 +1,50 @@
+# Stack de producción para VPS: API + PostgreSQL (privado) + Caddy (HTTPS automático)
+# Uso: docker compose -f docker-compose.prod.yml up -d --build
+services:
+  postgresdb:
+    image: postgres:17-alpine
+    container_name: postgresdb
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-notipagos}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Definir POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-notipagos}
+      TZ: UTC
+    volumes:
+      - postgresdb_prod_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-notipagos} -d ${POSTGRES_DB:-notipagos}']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    container_name: notipagos-api
+    restart: unless-stopped
+    env_file:
+      - config/.env.production
+    depends_on:
+      postgresdb:
+        condition: service_healthy
+    expose:
+      - '8081'
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: notipagos-caddy
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+
+volumes:
+  postgresdb_prod_data:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,265 @@
+openapi: 3.1.0
+info:
+  title: NotiPagos API (Multi-Negocio · Yape Alerts)
+  version: 2.0.0
+  description: >
+    API REST multi-negocio para capturar notificaciones de pago de Yape en el celular del dueño (OWNER)
+    y reenviarlas en tiempo real al celular del cajero (CASHIER) autorizado por el dueño.
+servers:
+  - url: http://localhost:3000/api/v1
+    description: Desarrollo local
+  - url: https://api.avisapago.demo/api/v1
+    description: Producción (placeholder hasta configurar dominio real)
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    SessionResponse:
+      type: object
+      properties:
+        accessToken: { type: string }
+        accessTokenExpiresIn: { type: integer, example: 900 }
+        refreshToken: { type: string }
+        deviceStatus: { type: [string, 'null'], enum: [PENDING, APPROVED, REVOKED, null] }
+        user:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            username: { type: string }
+            displayName: { type: [string, 'null'] }
+            role: { type: string, enum: [OWNER, CASHIER] }
+        business:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+
+paths:
+  /health:
+    get:
+      summary: Estado de la API y PostgreSQL (público)
+      responses:
+        '200': { description: OK }
+
+  /auth/register:
+    post:
+      summary: Registro público EXCLUSIVO para dueños (crea negocio + OWNER + aprueba móvil)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [businessName, username, password]
+              properties:
+                businessName: { type: string, example: Bodega San Martín }
+                username: { type: string, example: dueno_sanmartin }
+                password: { type: string, example: Clave#2026Segura }
+                displayName: { type: string, example: Carlos Ruiz }
+                installationId: { type: string, example: owner-phone-uuid-01 }
+                deviceName: { type: string, example: Samsung A54 }
+      responses:
+        '201': { description: Negocio y dueño creados }
+        '409': { description: Usuario ya registrado }
+
+  /auth/login:
+    post:
+      summary: Iniciar sesión (OWNER o CASHIER). Un móvil nuevo de cajero queda PENDING.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+                installationId: { type: string }
+                deviceName: { type: string }
+                appVersion: { type: string }
+      responses:
+        '200':
+          description: Sesión iniciada (revisar deviceStatus)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionResponse' }
+        '401': { description: Credenciales inválidas }
+        '403': { description: Cuenta desactivada o móvil revocado }
+
+  /auth/refresh:
+    post:
+      summary: Renovar tokens (rotativo; reuso revoca toda la familia)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string }
+      responses:
+        '200': { description: Nuevos tokens }
+        '401': { description: Token inválido, expirado o reusado }
+
+  /auth/logout:
+    post:
+      summary: Cerrar sesión y desvincular FCM
+      security: [{ bearerAuth: [] }]
+      responses:
+        '204': { description: Sesión cerrada }
+
+  /cashiers:
+    post:
+      summary: Crear credenciales de cajero (solo OWNER)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+                displayName: { type: string }
+      responses:
+        '201': { description: Cajero creado }
+    get:
+      summary: Listar cajeros del negocio (solo OWNER)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Lista de cajeros y sus móviles }
+
+  /cashiers/{id}:
+    patch:
+      summary: Actualizar contraseña/nombre o activar/desactivar cajero (solo OWNER)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Cajero actualizado }
+    delete:
+      summary: Eliminar cajero del negocio (solo OWNER)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Cajero eliminado }
+
+  /devices/me:
+    get:
+      summary: Estado del móvil actual (PENDING | APPROVED | REVOKED)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Estado del dispositivo }
+
+  /devices/fcm-token:
+    put:
+      summary: Registrar o actualizar token FCM (requiere móvil APPROVED)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Token registrado }
+
+  /devices:
+    get:
+      summary: Listar móviles del negocio (pendientes, aprobados, revocados - solo OWNER)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Lista de dispositivos }
+
+  /devices/{id}:
+    patch:
+      summary: Editar el nombre/etiqueta de un móvil del negocio (solo OWNER)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deviceName]
+              properties:
+                deviceName: { type: string, example: Caja Principal 1 }
+      responses:
+        '200': { description: Móvil actualizado }
+
+  /devices/{id}/approve:
+    post:
+      summary: Aprobar móvil de cajero (solo OWNER)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Móvil aprobado }
+
+  /devices/{id}/revoke:
+    post:
+      summary: Revocar acceso de un móvil y cerrar su sesión (solo OWNER)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Móvil revocado }
+
+  /payments:
+    post:
+      summary: Subir un pago capturado de Yape (solo OWNER, idempotente)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '201': { description: Pago nuevo creado }
+        '200': { description: Duplicado idempotente }
+    get:
+      summary: Listar pagos del negocio por cursor y/o día de Lima (requiere móvil APPROVED)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Lista de pagos y resumen diario }
+
+  /payments/{id}/delivered:
+    post:
+      summary: Confirmar recepción en celular del cajero (solo CASHIER con móvil APPROVED)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Confirmado }
+
+  /heartbeat:
+    post:
+      summary: Señal de actividad del celular del dueño (solo OWNER)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Heartbeat registrado }
+
+  /status:
+    get:
+      summary: Estado en línea del dueño del negocio (OWNER o CASHIER aprobado)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Estado del dueño }

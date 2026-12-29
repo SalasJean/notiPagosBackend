@@ -1,0 +1,25 @@
+# Postgres local para desarrollo y pruebas (Docker Engine en WSL).
+# Levantar:  npm run db:up      (equivale a: wsl docker compose up -d postgresdb)
+services:
+  postgresdb:
+    image: postgres:17-alpine
+    container_name: postgresdb
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: notipagos
+      POSTGRES_PASSWORD: notipagos_dev_pass
+      POSTGRES_DB: notipagos_dev
+      TZ: UTC
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgresdb_data:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U notipagos -d notipagos_dev']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgresdb_data:

@@ -1,0 +1,6 @@
+# Reemplaza api.tudominio.pe por el dominio real que apunte a tu VPS.
+# Caddy obtiene y renueva el certificado TLS (HTTPS) automáticamente.
+api.tudominio.pe {
+    encode gzip
+    reverse_proxy api:8081
+}
